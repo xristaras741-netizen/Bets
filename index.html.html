@@ -1,0 +1,108 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Football bet builder</title>
+<style>
+:root{--bg:#f4f6f3;--fg:#17201a;--card:#fff;--line:#d3dad1;--on:#cdeed6;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101511;--fg:#e8eee8;--card:#1a211c;--line:#35413a;--on:#245c39;color-scheme:dark}}
+body{margin:0 auto;max-width:36rem;padding:1rem;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.8rem;margin:.6rem 0}
+button,input,select{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:.45rem .6rem;margin:.15rem;max-width:100%}
+.on{background:var(--on)}.match{display:block;width:100%;text-align:left;margin:.4rem 0}
+</style>
+<h1>Football bet builder</h1>
+<div class="card">
+<input id="key" type="password" placeholder="Your key from the-odds-api.com">
+<select id="league">
+<option value="soccer_greece_super_league">Greece Super League</option>
+<option value="soccer_epl">England Premier League</option>
+<option value="soccer_spain_la_liga">Spain La Liga</option>
+<option value="soccer_italy_serie_a">Italy Serie A</option>
+<option value="soccer_germany_bundesliga">Germany Bundesliga</option>
+<option value="soccer_france_ligue_one">France Ligue 1</option>
+<option value="soccer_uefa_champs_league">Champions League</option>
+</select>
+<button id="load">Show matches</button>
+<div id="msg"></div>
+</div>
+<p><label>Stake € <input id="stake" type="number" value="5" min="0"></label></p>
+<div id="list"></div>
+<p>Chances are estimates taken from bookmaker odds, not sure results. Only bet money you can afford to lose.</p>
+<script>
+const $=i=>document.getElementById(i), esc=s=>String(s).replace(/[&<>"]/g,c=>`&#${c.charCodeAt(0)};`);
+const cache={};let matches=[],cur,picks=new Set(),slip=[];
+try{$('key').value=localStorage.getItem('oddsKey')||''}catch{}
+const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
+function analyse(e){
+  const res=[],ov=[],best={};
+  for(const b of e.bookmakers)for(const m of b.markets){
+    if(m.key==='h2h'){
+      const o=[e.home_team,'Draw',e.away_team].map(n=>m.outcomes.find(x=>x.name===n)?.price);
+      if(o.every(Boolean)){const s=o.reduce((t,v)=>t+1/v,0);res.push(o.map(v=>1/v/s));
+        ['1','X','2'].forEach((k,i)=>best[k]=Math.max(best[k]||0,o[i]))}
+    }
+    if(m.key==='totals'){
+      const u=m.outcomes.find(x=>x.name==='Under'&&x.point===2.5),o=m.outcomes.find(x=>x.name==='Over'&&x.point===2.5);
+      if(u&&o){ov.push((1/o.price)/(1/o.price+1/u.price));best.O25=Math.max(best.O25||0,o.price);best.U25=Math.max(best.U25||0,u.price)}
+    }
+  }
+  if(!res.length)return null;
+  const t=[0,1,2].map(i=>avg(res.map(r=>r[i]))),over=ov.length?avg(ov):null;
+  // find the expected goals that best match the market chances
+  let fit;
+  for(let h=.2;h<=4;h+=.05)for(let a=.2;a<=4;a+=.05){
+    const g=grid(h,a);
+    let err=['1','X','2'].reduce((s,k,i)=>s+(prob(g,[k])-t[i])**2,0);
+    if(over)err+=(prob(g,['O25'])-over)**2;
+    if(!fit||err<fit.err)fit={err,g};
+  }
+  return {e,best,g:fit.g};
+}
+function grid(h,a){
+  const p=l=>{const r=[Math.exp(-l)];for(let k=1;k<11;k++)r[k]=r[k-1]*l/k;return r};
+  const x=p(h),y=p(a),g=[];let s=0;
+  x.forEach((v,i)=>y.forEach((w,j)=>{g.push([i,j,v*w]);s+=v*w}));
+  return g.map(c=>[c[0],c[1],c[2]/s]);
+}
+const T={'1':(h,a)=>h>a,X:(h,a)=>h===a,'2':(h,a)=>a>h,'1X':(h,a)=>h>=a,X2:(h,a)=>a>=h,O15:(h,a)=>h+a>1,O25:(h,a)=>h+a>2,U25:(h,a)=>h+a<3,U35:(h,a)=>h+a<4,BY:(h,a)=>h>0&&a>0,BN:(h,a)=>!h||!a};
+const prob=(g,k)=>g.reduce((s,[h,a,p])=>s+(k.every(x=>T[x](h,a))?p:0),0);
+const name=(k,e)=>({'1':e.home_team+' win',X:'Draw','2':e.away_team+' win','1X':e.home_team+' or draw',X2:e.away_team+' or draw',O15:'Over 1.5 goals',O25:'Over 2.5 goals',U25:'Under 2.5 goals',U35:'Under 3.5 goals',BY:'Both teams score',BN:'Not both teams score'})[k];
+const risk=p=>p>=.6?'Lower risk':p>=.35?'Medium risk':'High risk';
+const line=p=>p>0?`${(p*100).toFixed(0)}% chance · ${risk(p)} · fair odds ${(1/p).toFixed(2)}`:'These picks cannot both happen.';
+$('load').onclick=async()=>{
+  const key=$('key').value.trim(),l=$('league').value;
+  if(!key){$('msg').textContent='Paste your free key first.';return}
+  try{localStorage.setItem('oddsKey',key)}catch{}
+  $('msg').textContent='Loading…';$('list').innerHTML='';
+  try{
+    if(!cache[l]){
+      const r=await fetch(`https://api.the-odds-api.com/v4/sports/${l}/odds/?apiKey=${encodeURIComponent(key)}&regions=eu&markets=h2h,totals&oddsFormat=decimal`);
+      if(!r.ok)throw Error(r.status===401?'Key not accepted or no credits left.':'Error '+r.status);
+      cache[l]=await r.json();
+    }
+    matches=cache[l].filter(e=>new Date(e.commence_time)>new Date()).map(analyse).filter(Boolean).sort((a,b)=>a.e.commence_time.localeCompare(b.e.commence_time));
+    $('msg').textContent=matches.length?'':'No upcoming matches with odds in this league right now.';
+    render();
+  }catch(x){$('msg').textContent=x.message}
+};
+function bet(title,p,text){
+  const st=Math.max(0,+$('stake').value);
+  return `<p><b>${title}</b><br>${text}<br>${line(p)}<br>Win: about +${(st*(1/p-1)).toFixed(2)}€ · Lose: −${st.toFixed(2)}€</p>`;
+}
+function render(){
+  const all=matches.map(m=>{
+    const {e,g}=m,fav=prob(g,['1'])>=prob(g,['2'])?'1':'2';
+    const ideas=[['Safer',[fav==='1'?'1X':'X2','O15']],['Medium',[fav,'O15']],['Risky',[fav,'O25','BY']]].map(([n,k])=>({n,p:prob(g,k),t:esc(k.map(x=>name(x,e)).join(' + '))}));
+    const pred=['1','X','2'].sort((a,b)=>prob(g,[b])-prob(g,[a]))[0];
+    let top=g.reduce((x,c)=>c[2]>x[2]?c:x);
+    return {e,ideas,head:`<h3>${esc(e.home_team)} – ${esc(e.away_team)}</h3>${new Date(e.commence_time).toLocaleString()}<br>Prediction: <b>${esc(name(pred,e))}</b> (${(prob(g,[pred])*100).toFixed(0)}%), likely score ${top[0]}-${top[1]}`};
+  });
+  // combined tickets: the most likely match picks of each level
+  const tickets=all.length<2?'':[['Safer double',0,2],['Medium treble',1,3],['Risky treble',2,3]].map(([title,i,n])=>{
+    const legs=[...all].sort((a,b)=>b.ideas[i].p-a.ideas[i].p).slice(0,n);
+    return bet(legs.length<n?title.split(' ')[0]+' ticket':title,legs.reduce((s,m)=>s*m.ideas[i].p,1),legs.map(m=>`${esc(m.e.home_team)} – ${esc(m.e.away_team)}: ${m.ideas[i].t}`).join('<br>'));
+  }).join('');
+  $('list').innerHTML=(tickets?`<div class="card"><h2>Ready tickets</h2>${tickets}</div>`:'')+all.map(m=>`<div class="card">${m.head}${m.ideas.map(x=>bet(x.n+' bet',x.p,x.t)).join('')}</div>`).join('');
+}
+$('stake').oninput=render;
+</script>
